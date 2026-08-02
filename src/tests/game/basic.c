@@ -5,6 +5,12 @@
 #include "test-utils.h"
 
 #include <stdio.h>
+#ifdef WINDOWS
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include "cave.h"
 #include "cmd-core.h"
 #include "game-event.h"
@@ -12,10 +18,17 @@
 #include "generate.h"
 #include "init.h"
 #include "mon-make.h"
+#include "obj-gear.h"
+#include "obj-knowledge.h"
+#include "obj-make.h"
+#include "obj-pile.h"
+#include "obj-util.h"
 #include "savefile.h"
+#include "save-charoutput.h"
 #include "player.h"
 #include "player-birth.h"
 #include "player-timed.h"
+#include "player-util.h"
 #include "z-util.h"
 
 static void event_message(game_event_type type, game_event_data *data, void *user) {
@@ -250,6 +263,152 @@ static int test_drop_eat(void *state) {
 	ok;
 }
 
+static int test_available_spell_damage(void *state) {
+	char directory[64], path[128], line[2048];
+	char crush[2048] = "", bite[2048] = "", dispel[2048] = "";
+	char sleep[2048] = "", bolt[2048] = "";
+	char *old_user_dir = ANGBAND_DIR_USER;
+	ang_file *file;
+	bool crush_action = false, bite_action = false, dispel_action = false;
+	bool target_crush = false, target_bite = false, target_dispel = false;
+	bool target_added = false, target_saved = false;
+	bool saved, opened, removed_file, removed_dir;
+	struct monster *threat;
+	int i, j;
+
+	reset_before_load();
+	character_generated = false;
+	require(player_make_simple("Human", "Necromancer", "Tester"));
+	prepare_next_level(player);
+	on_new_level();
+	player->lev = 23;
+	player->csp = 100;
+	for (i = 1; i < cave_monster_max(cave); ++i)
+		mflag_off(cave_monster(cave, i)->mflag, MFLAG_VISIBLE);
+
+	for (i = 0; i < player->class->magic.num_books; ++i) {
+		const struct class_book *book = &player->class->magic.books[i];
+		bool needed = false;
+		struct object *obj;
+		struct object_kind *kind;
+
+		for (j = 0; j < book->num_spells; ++j) {
+			if (streq(book->spells[j].name, "Crush") ||
+					streq(book->spells[j].name, "Vampire Strike") ||
+					streq(book->spells[j].name, "Dispel Life"))
+				player->spell_flags[book->spells[j].sidx] |=
+					PY_SPELL_LEARNED;
+			if (streq(book->spells[j].name, "Crush") ||
+					streq(book->spells[j].name, "Vampire Strike"))
+				needed = true;
+		}
+		if (!needed)
+			continue;
+		kind = lookup_kind(book->tval, book->sval);
+		notnull(kind);
+		obj = object_new();
+		object_prep(obj, kind, 0, MINIMISE);
+		obj->known = object_new();
+		object_set_base_known(player, obj);
+		gear_insert_end(player, obj);
+	}
+
+	for (i = 0; i < 1000; ++i) {
+		strnfmt(directory, sizeof(directory), "TestCharOutput%d", i);
+#ifdef WINDOWS
+		if (_mkdir(directory) == 0)
+#else
+		if (mkdir(directory, 0700) == 0)
+#endif
+			break;
+	}
+	require(i < 1000);
+	path_build(path, sizeof(path), directory, "CharOutput.txt");
+	ANGBAND_DIR_USER = directory;
+	saved = save_charoutput();
+	ANGBAND_DIR_USER = old_user_dir;
+	file = file_open(path, MODE_READ, FTYPE_TEXT);
+	opened = file != NULL;
+	if (file) {
+		while (file_getl(file, line, sizeof(line))) {
+			if (strstr(line, "{ action: \"Spell: Crush\""))
+				crush_action = true;
+			if (strstr(line, "{ action: \"Spell: Vampire Strike\""))
+				bite_action = true;
+			if (strstr(line, "{ action: \"Spell: Dispel Life\""))
+				dispel_action = true;
+			if (strstr(line, "{ name: \"Crush\""))
+				my_strcpy(crush, line, sizeof(crush));
+			if (strstr(line, "{ name: \"Vampire Strike\""))
+				my_strcpy(bite, line, sizeof(bite));
+			if (strstr(line, "{ name: \"Dispel Life\""))
+				my_strcpy(dispel, line, sizeof(dispel));
+			if (strstr(line, "{ name: \"Sleep Evil\""))
+				my_strcpy(sleep, line, sizeof(sleep));
+			if (strstr(line, "{ name: \"Disenchant\""))
+				my_strcpy(bolt, line, sizeof(bolt));
+		}
+		file_close(file);
+	}
+	character_dungeon = false;
+	wipe_mon_list(cave, player);
+	cave_free(cave);
+	cave_free(player->cave);
+	cave = t_build_arena(11, 11);
+	player->cave = cave_new(11, 11);
+	player_place(cave, player, loc(2, 5));
+	character_dungeon = true;
+	threat = t_add_monster(cave, loc(7, 5), "blacklock mage");
+	threat->hp = threat->maxhp = 38;
+	mflag_on(threat->mflag, MFLAG_VISIBLE);
+	square_set_feat(cave, loc(4, 5), FEAT_GRANITE);
+	target_added = !los(cave, player->grid, threat->grid) &&
+		!square_isview(cave, threat->grid);
+	if (target_added) {
+		ANGBAND_DIR_USER = directory;
+		target_saved = save_charoutput();
+		ANGBAND_DIR_USER = old_user_dir;
+		file = file_open(path, MODE_READ, FTYPE_TEXT);
+		if (file) {
+			while (file_getl(file, line, sizeof(line))) {
+				if (strstr(line, "{ action: \"Spell: Crush\"") &&
+						strstr(line, "minDam: 92.00"))
+					target_crush = true;
+				if (strstr(line, "{ action: \"Spell: Vampire Strike\"") &&
+						strstr(line, "minDam: 46.00"))
+					target_bite = true;
+				if (strstr(line, "{ action: \"Spell: Dispel Life\"") &&
+						strstr(line, "minDam: 1.00"))
+					target_dispel = true;
+			}
+			file_close(file);
+		}
+	}
+	removed_file = file_delete(path);
+#ifdef WINDOWS
+	removed_dir = _rmdir(directory) == 0;
+#else
+	removed_dir = rmdir(directory) == 0;
+#endif
+
+	require(saved && opened && removed_file && removed_dir);
+	require(crush_action && bite_action && dispel_action);
+	require(target_added && target_saved && target_crush && target_bite &&
+		target_dispel);
+	require(strstr(crush, "avgDamagePerTarget: 92, minDamagePerTarget: 92"));
+	require(strstr(crush, "shape: \"lineOfSight\""));
+	require(strstr(crush, "maxSquaresAffected: null"));
+	require(strstr(crush, "target HP must be lower than rolled damage"));
+	require(strstr(bite, "avgDamagePerTarget: 46, minDamagePerTarget: 46"));
+	require(strstr(bite, "closest targetable living monster"));
+	require(strstr(dispel, "avgDamagePerTarget: 35, minDamagePerTarget: 1"));
+	require(strstr(dispel, "shape: \"lineOfSight\""));
+	require(strstr(dispel, "targetRestriction: \"living monsters\""));
+	require(sleep[0] && !strstr(sleep, "avgDamagePerTarget"));
+	require(strstr(bolt, "avgDamagePerTarget: 57, minDamagePerTarget: 2"));
+	ok;
+}
+
 const char *suite_name = "game/basic";
 struct test tests[] = {
 	{ "newgame", test_newgame },
@@ -258,5 +417,6 @@ struct test tests[] = {
 	{ "stairs2", test_stairs2 },
 	{ "droppickup", test_drop_pickup },
 	{ "dropeat", test_drop_eat },
+	{ "available_spell_damage", test_available_spell_damage },
 	{ NULL, NULL }
 };
