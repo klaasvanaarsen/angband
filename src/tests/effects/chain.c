@@ -18,6 +18,8 @@
 #include "player-birth.h"
 #include "player-calcs.h"
 #include "player-timed.h"
+#include "player-util.h"
+#include "save-charoutput.h"
 #include "source.h"
 #include "z-dice.h"
 
@@ -614,6 +616,233 @@ static int test_random_select_projection(void *state)
 	ok;
 }
 
+static int test_charoutput_target_damage(void *state)
+{
+	struct simple_effect rock_data[] = {
+		{ EF_LINE, 0, 0, "KILL_WALL", "18" },
+	};
+	struct simple_effect fire_data[] = {
+		{ EF_BOLT, 0, 0, "FIRE", "18" },
+	};
+	struct simple_effect light_data[] = {
+		{ EF_BOLT, 0, 0, "LIGHT", "18" },
+	};
+	struct simple_effect weak_light_data[] = {
+		{ EF_BOLT, 0, 0, "LIGHT_WEAK", "18" },
+	};
+	struct simple_effect nether_data[] = {
+		{ EF_BOLT, 0, 0, "NETHER", "18" },
+	};
+	struct simple_effect drain_data[] = {
+		{ EF_BOLT_STATUS_DAM, 0, 0, "MON_DRAIN", "18" },
+	};
+	struct simple_effect random_data[] = {
+		{ EF_RANDOM, 0, 0, "NONE", "2" },
+		{ EF_LINE, 0, 0, "KILL_WALL", "18" },
+		{ EF_BOLT, 0, 0, "FIRE", "18" },
+	};
+	struct simple_effect tap_data[] = {
+		{ EF_TAP_UNLIFE, 0, 0, "NONE", "18" },
+	};
+	struct effect *rock = build_effect_chain(rock_data, 1);
+	struct effect *fire = build_effect_chain(fire_data, 1);
+	struct effect *light = build_effect_chain(light_data, 1);
+	struct effect *weak_light = build_effect_chain(weak_light_data, 1);
+	struct effect *nether = build_effect_chain(nether_data, 1);
+	struct effect *drain = build_effect_chain(drain_data, 1);
+	struct effect *random = build_effect_chain(random_data, 3);
+	struct effect *tap = build_effect_chain(tap_data, 1);
+	struct monster_race race = { 0 };
+	struct monster target = { 0 };
+	double avg, min;
+
+	target.race = &race;
+	require(rock && fire && light && weak_light && nether && drain &&
+		random && tap);
+	require(!charoutput_effect_damage(rock, &target, 0, &avg, &min));
+	eq(avg, 0); eq(min, 0);
+	rf_on(race.flags, RF_HURT_ROCK);
+	require(charoutput_effect_damage(rock, &target, 0, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+	require(charoutput_effect_damage(rock, &target, 50, &avg, &min));
+	eq(avg, 27); eq(min, 27);
+
+	rf_off(race.flags, RF_HURT_ROCK);
+	require(charoutput_effect_damage(random, &target, 0, &avg, &min));
+	eq(avg, 9); eq(min, 0);
+	rf_on(race.flags, RF_IM_FIRE);
+	require(charoutput_effect_damage(fire, &target, 0, &avg, &min));
+	eq(avg, 2); eq(min, 2);
+	require(charoutput_effect_damage(random, &target, 0, &avg, &min));
+	eq(avg, 1); eq(min, 0);
+	require(charoutput_effect_damage(light, &target, 0, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+	require(!charoutput_effect_damage(weak_light, &target, 0, &avg, &min));
+	rf_on(race.flags, RF_HURT_LIGHT);
+	require(charoutput_effect_damage(light, &target, 0, &avg, &min));
+	eq(avg, 36); eq(min, 36);
+	require(charoutput_effect_damage(weak_light, &target, 0, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+	rf_on(race.flags, RF_UNDEAD);
+	require(!charoutput_effect_damage(drain, &target, 0, &avg, &min));
+	require(!charoutput_effect_damage(nether, &target, 0, &avg, &min));
+	rf_off(race.flags, RF_UNDEAD);
+	require(!charoutput_effect_damage(tap, &target, 0, &avg, &min));
+
+	free_effect(tap);
+	free_effect(random);
+	free_effect(drain);
+	free_effect(nether);
+	free_effect(weak_light);
+	free_effect(light);
+	free_effect(fire);
+	free_effect(rock);
+	ok;
+}
+
+static int test_charoutput_tap_position(void *state)
+{
+	struct simple_effect tap_data[] = {
+		{ EF_TAP_UNLIFE, 0, 0, "NONE", "18" },
+	};
+	struct effect *tap = build_effect_chain(tap_data, 1);
+	struct monster *near, *far;
+	double avg, min;
+
+	character_dungeon = false;
+	wipe_mon_list(cave, player);
+	cave_free(cave);
+	cave_free(player->cave);
+	cave = t_build_arena(9, 9);
+	player->cave = cave_new(9, 9);
+	player_place(cave, player, loc(4, 4));
+	character_dungeon = true;
+	near = t_add_monster(cave, loc(5, 5), "skeleton kobold");
+	far = t_add_monster(cave, loc(6, 4), "skeleton orc");
+	mflag_on(near->mflag, MFLAG_VISIBLE);
+	mflag_on(far->mflag, MFLAG_VISIBLE);
+
+	require(tap);
+	require(charoutput_effect_damage(tap, near, 0, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+	require(charoutput_effect_damage(tap, far, 0, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+	square_set_feat(cave, loc(5, 4), FEAT_GRANITE);
+	require(!los(cave, player->grid, far->grid));
+	require(charoutput_effect_damage(tap, far, 0, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+	free_effect(tap);
+	ok;
+}
+
+static int test_charoutput_conditional_spells(void *state)
+{
+	struct simple_effect crush_data[] = {
+		{ EF_PROJECT_LOS, 0, 0, "MON_CRUSH", "18" },
+		{ EF_DAMAGE, 0, 0, "NONE", "50" },
+	};
+	struct simple_effect random_crush_data[] = {
+		{ EF_PROJECT_LOS, 0, 0, "MON_CRUSH", "1d6" },
+	};
+	struct simple_effect multidice_crush_data[] = {
+		{ EF_PROJECT_LOS, 0, 0, "MON_CRUSH", "2d6" },
+	};
+	struct simple_effect drain_data[] = {
+		{ EF_PROJECT_LOS_AWARE, 0, 0, "MON_DRAIN", "18" },
+	};
+	struct simple_effect bite_data[] = {
+		{ EF_JUMP_AND_BITE, 0, 0, "NONE", "18" },
+	};
+	struct simple_effect random_data[] = {
+		{ EF_RANDOM, 0, 0, "NONE", "2" },
+		{ EF_PROJECT_LOS, 0, 0, "MON_CRUSH", "18" },
+		{ EF_JUMP_AND_BITE, 0, 0, "NONE", "18" },
+	};
+	struct effect *crush = build_effect_chain(crush_data, 2);
+	struct effect *random_crush = build_effect_chain(random_crush_data, 1);
+	struct effect *multidice_crush = build_effect_chain(multidice_crush_data, 1);
+	struct effect *drain = build_effect_chain(drain_data, 1);
+	struct effect *bite = build_effect_chain(bite_data, 1);
+	struct effect *random = build_effect_chain(random_data, 3);
+	struct monster *near, *far, *undead;
+	double avg, min;
+	int d;
+
+	character_dungeon = false;
+	wipe_mon_list(cave, player);
+	cave_free(cave);
+	cave_free(player->cave);
+	cave = t_build_arena(11, 11);
+	player->cave = cave_new(11, 11);
+	player_place(cave, player, loc(2, 5));
+	character_dungeon = true;
+	near = t_add_monster(cave, loc(4, 5), "wolf");
+	far = t_add_monster(cave, loc(7, 5), "warg");
+	undead = t_add_monster(cave, loc(3, 4), "skeleton kobold");
+	mflag_on(near->mflag, MFLAG_VISIBLE);
+	mflag_on(far->mflag, MFLAG_VISIBLE);
+	mflag_on(undead->mflag, MFLAG_VISIBLE);
+	sqinfo_on(square(cave, near->grid)->info, SQUARE_VIEW);
+	sqinfo_on(square(cave, far->grid)->info, SQUARE_VIEW);
+	sqinfo_on(square(cave, undead->grid)->info, SQUARE_VIEW);
+
+	require(crush && random_crush && multidice_crush && drain && bite && random);
+	require(charoutput_effect_damage(crush, NULL, 0, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+	near->hp = 17;
+	require(charoutput_effect_damage(crush, near, 0, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+	near->hp = 18;
+	require(!charoutput_effect_damage(crush, near, 0, &avg, &min));
+	near->hp = 4;
+	require(charoutput_effect_damage(random_crush, near, 0, &avg, &min));
+	require(avg > 1.833 && avg < 1.834);
+	eq(min, 0);
+	near->hp = 7;
+	require(charoutput_effect_damage(multidice_crush, near, 0, &avg, &min));
+	require(avg > 3.888 && avg < 3.890);
+	eq(min, 0);
+
+	require(charoutput_effect_damage(drain, near, 0, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+	require(!charoutput_effect_damage(drain, undead, 0, &avg, &min));
+	rf_on(near->race->flags, RF_NONLIVING);
+	require(!charoutput_effect_damage(drain, near, 0, &avg, &min));
+	rf_off(near->race->flags, RF_NONLIVING);
+	sqinfo_off(square(cave, near->grid)->info, SQUARE_VIEW);
+	require(charoutput_effect_damage(drain, near, 0, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+	sqinfo_on(square(cave, near->grid)->info, SQUARE_VIEW);
+	square_set_feat(cave, loc(3, 5), FEAT_GRANITE);
+	require(!los(cave, player->grid, near->grid));
+	require(charoutput_effect_damage(crush, near, 0, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+	square_set_feat(cave, loc(3, 5), FEAT_FLOOR);
+
+	require(charoutput_effect_damage(bite, near, 50, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+	require(charoutput_effect_damage(bite, far, 0, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+	require(!charoutput_effect_damage(bite, undead, 0, &avg, &min));
+	for (d = 0; d < 8; ++d) {
+		struct loc grid = loc_sum(near->grid, ddgrid_ddd[d]);
+		if (!square(cave, grid)->mon)
+			square_add_web(cave, grid);
+	}
+	require(charoutput_effect_damage(bite, near, 0, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+	require(charoutput_effect_damage(random, NULL, 0, &avg, &min));
+	eq(avg, 18); eq(min, 18);
+
+	free_effect(random);
+	free_effect(bite);
+	free_effect(drain);
+	free_effect(multidice_crush);
+	free_effect(random_crush);
+	free_effect(crush);
+	ok;
+}
+
 static int test_iterate1(void *state)
 {
 	struct simple_effect ea[] = {
@@ -700,5 +929,8 @@ struct test tests[] = {
 	{ "random_select_avg_damage", test_random_select_avg_damage },
 	{ "random_select_projection", test_random_select_projection },
 	{ "iterate1", test_iterate1 },
+	{ "charoutput_target_damage", test_charoutput_target_damage },
+	{ "charoutput_tap_position", test_charoutput_tap_position },
+	{ "charoutput_conditional_spells", test_charoutput_conditional_spells },
 	{ NULL, NULL }
 };
