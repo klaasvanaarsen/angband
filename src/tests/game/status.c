@@ -6,10 +6,18 @@
 #include <string.h>
 #include "cave.h"
 #include "game-event.h"
+#include "game-world.h"
 #include "init.h"
+#include "obj-gear.h"
+#include "obj-knowledge.h"
+#include "obj-make.h"
+#include "obj-pile.h"
+#include "obj-util.h"
 #include "player.h"
 #include "player-birth.h"
+#include "player-calcs.h"
 #include "player-timed.h"
+#include "player-util.h"
 #include "trap.h"
 #include "ui-display.h"
 #include "ui-prefs.h"
@@ -220,6 +228,114 @@ static int test_disabled_trap(void *state) {
 	return check_status(f_info[FEAT_FLOOR].name, f_info[FEAT_FLOOR].d_attr);
 }
 
+static bool term_contains(term *t, const char *text) {
+	term *old = Term;
+	char line[161];
+	int x, y, attr;
+	wchar_t ch;
+	bool found = false;
+
+	Term_activate(t);
+	for (y = 0; y < t->hgt && !found; ++y) {
+		for (x = 0; x < t->wid; ++x) {
+			Term_what(x, y, &attr, &ch);
+			line[x] = ch ? (char)ch : ' ';
+		}
+		line[t->wid] = '\0';
+		found = strstr(line, text) != NULL;
+	}
+	Term_activate(old);
+	return found;
+}
+
+static int test_recharge_and_recall(void *state) {
+	term inventory;
+	uint32_t flags[2] = { 0, PW_INVEN };
+	struct object_kind *kind = lookup_kind(TV_ROD, 1);
+	struct object *rod;
+	bool old_generated = character_generated;
+	int32_t old_turn = turn;
+
+	notnull(kind);
+	rod = object_new();
+	object_prep(rod, kind, 0, MINIMISE);
+	rod->known = object_new();
+	object_set_base_known(player, rod);
+	rod->number = 2;
+	rod->time.base = 10;
+	rod->time.dice = rod->time.sides = rod->time.m_bonus = 0;
+	rod->timeout = 15;
+	gear_insert_end(player, rod);
+	calc_inventory(player);
+
+	term_init(&inventory, 160, 24, 16);
+	angband_term[1] = &inventory;
+	subwindows_set_flags(flags, 2);
+	character_generated = true;
+	turn = 11;
+	player->word_recall = 4;
+	event_signal(EVENT_STATUS);
+	event_signal(EVENT_INVENTORY);
+	require(term_contains(&test_term, "Recall 4 "));
+	require(term_contains(&inventory, "2 charging, 3 turns"));
+
+	player->upkeep->redraw = 0;
+	process_world(cave);
+	eq(rod->timeout, 13);
+	eq(player->word_recall, 3);
+	require(player->upkeep->redraw & PR_INVEN);
+	require(player->upkeep->redraw & PR_STATUS);
+	redraw_stuff(player);
+	require(term_contains(&inventory, "2 charging, 2 turns"));
+	require(term_contains(&test_term, "Recall 3 "));
+
+	/* The equipment window can also show the inventory when toggled. */
+	flags[1] = PW_EQUIP;
+	subwindows_set_flags(flags, 2);
+	toggle_inven_equip();
+	require(term_contains(&inventory, "2 charging, 2 turns"));
+	player->upkeep->redraw = 0;
+	player->upkeep->running = 3;
+	process_world(cave);
+	eq(rod->timeout, 11);
+	eq(player->word_recall, 2);
+	require(player->upkeep->redraw & PR_EQUIP);
+	player->upkeep->redraw &= PR_EQUIP | PR_INVEN | PR_STATUS;
+	redraw_stuff(player);
+	require(term_contains(&inventory, "2 charging, 1 turns"));
+	require(term_contains(&test_term, "Recall 2 "));
+
+	player->upkeep->running = 0;
+	player_resting_set_count(player, 3);
+	player->upkeep->redraw = 0;
+	process_world(cave);
+	eq(rod->timeout, 9);
+	eq(player->word_recall, 1);
+	player->upkeep->redraw &= PR_EQUIP | PR_INVEN | PR_STATUS;
+	redraw_stuff(player);
+	require(term_contains(&inventory, "1 charging, 9 turns"));
+	require(term_contains(&test_term, "Recall 1 "));
+
+	player_resting_set_count(player, 0);
+	player->upkeep->redraw = 0;
+	process_world(cave);
+	eq(rod->timeout, 8);
+	eq(player->word_recall, 0);
+	require(player->upkeep->redraw & PR_STATUS);
+	redraw_stuff(player);
+	require(term_contains(&inventory, "1 charging, 8 turns"));
+	require(!term_contains(&test_term, "Recall "));
+
+	toggle_inven_equip();
+	flags[1] = 0;
+	subwindows_set_flags(flags, 2);
+	term_nuke(&inventory);
+	angband_term[1] = NULL;
+	character_generated = old_generated;
+	turn = old_turn;
+	ok;
+}
+
 const char *suite_name = "game/status";
 struct test tests[] = {
 	{ "seen", test_seen },
@@ -230,5 +346,6 @@ struct test tests[] = {
 	{ "hidden-trap", test_hidden_trap },
 	{ "remembered-trap", test_remembered_trap },
 	{ "disabled-trap", test_disabled_trap },
+	{ "recharge-and-recall", test_recharge_and_recall },
 	{ NULL, NULL }
 };
