@@ -2690,10 +2690,12 @@ void redraw_stuff(struct player *p)
 	if (!map_is_visible()) 
 		redraw &= PR_SUBWINDOW;
 
-	/* Hack - rarely update while resting or running, makes it over quicker */
+	/* Throttle other redraws while resting or running. */
 	if (((player_resting_count(p) % 100) || (p->upkeep->running % 100))
-		&& !(redraw & (PR_MESSAGE | PR_MAP)))
-		return;
+		&& !(redraw & (PR_MESSAGE | PR_MAP))) {
+		redraw &= (PR_INVEN | PR_EQUIP | PR_STATUS);
+		if (!redraw) return;
+	}
 
 	/* For each listed flag, send the appropriate signal to the UI */
 	for (i = 0; i < N_ELEMENTS(redraw_events); i++) {
