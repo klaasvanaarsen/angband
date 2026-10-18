@@ -40,6 +40,7 @@
 #include "z-queue.h"
 
 uint16_t daycount = 0;
+uint32_t level_start_turn = 0;
 uint32_t seed_randart;		/* Consistent random artifacts */
 uint32_t seed_flavor;		/* Consistent object colors */
 int32_t turn;			/* Current game turn */
@@ -202,6 +203,8 @@ static void recharge_objects(void)
 
 	/* Recharge carried gear */
 	for (obj = player->gear; obj; obj = obj->next) {
+		int old_timeout = obj->timeout;
+
 		/* Skip non-objects */
 		assert(obj->kind);
 
@@ -211,9 +214,6 @@ static void recharge_objects(void)
 			if (recharge_timeout(obj)) {
 				/* Message if an item recharged */
 				recharged_notice(obj, true);
-
-				/* Window stuff */
-				player->upkeep->redraw |= (PR_EQUIP);
 			}
 		} else {
 			/* Recharge the inventory */
@@ -232,11 +232,12 @@ static void recharge_objects(void)
 
 				/* Combine pack */
 				player->upkeep->notice |= (PN_COMBINE);
-
-				/* Redraw stuff */
-				player->upkeep->redraw |= (PR_INVEN);
 			}
 		}
+
+		/* Both windows can show either list when inventory is toggled. */
+		if (obj->timeout != old_timeout)
+			player->upkeep->redraw |= (PR_INVEN | PR_EQUIP);
 	}
 
 	/* Recharge other level objects */
@@ -709,6 +710,7 @@ void process_world(struct chunk *c)
 	if (player->word_recall && !player->upkeep->arena_level) {
 		/* Count down towards recall */
 		player->word_recall--;
+		player->upkeep->redraw |= PR_STATUS;
 
 		/* Activate the recall */
 		if (!player->word_recall) {
@@ -941,6 +943,9 @@ void on_new_level(void)
 
 		/* Cancel the health bar */
 		health_track(player->upkeep, NULL);
+
+		/* Start counting game turns spent on this level */
+		level_start_turn = turn;
 	}
 
 	/* Disturb */
