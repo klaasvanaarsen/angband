@@ -37,6 +37,7 @@
 #include "player-attack.h"
 #include "player-calcs.h"
 #include "project.h"
+#include "store.h"
 #include "z-textblock.h"
 
 /**
@@ -2328,6 +2329,49 @@ static bool describe_ego(textblock *tb, const struct ego_item *ego)
 	return something;
 }
 
+/**
+ * Describe shop prices
+ * Shows the price we can get for the item when selling to any shop
+ */
+static bool describe_shop_price(textblock *tb, const struct object *obj)
+{
+	int best_price = 0;
+	const char *best_owner_name = NULL;
+	int i;
+
+	if (!stores) return false;
+
+	/* Iterate through all stores to find the best sell price */
+	for (i = 0; i < z_info->store_max; i++) {
+		struct store *store = &stores[i];
+		int price;
+
+		if (!store || !store->owner) continue;
+
+		/* Skip stores that won't buy this item */
+		if (!store_will_buy(store, obj)) continue;
+
+		/* Calculate the price this store would pay */
+		price = price_item(store, obj, true, 1);
+
+		/* Track the best price */
+		if (price > best_price) {
+			best_price = price;
+			best_owner_name = store->owner->name;
+		}
+	}
+
+	if (best_price > 0) {
+		textblock_append(tb, "\nShop value: %d gold", best_price);
+		if (best_owner_name) {
+			textblock_append(tb, " (%s)", best_owner_name);
+		}
+		textblock_append(tb, "\n");
+		return true;
+	}
+
+	return false;
+}
 
 /**
  * ------------------------------------------------------------------------
@@ -2398,6 +2442,11 @@ static textblock *object_info_out(const struct object *obj, int mode)
 		}
 
 		if (!terse && subjective && describe_digger(tb, obj)) something = true;
+
+		/* Add shop pricing information */
+		if (subjective && describe_shop_price(tb, obj)) {
+			something = true;
+		}
 	}
 
 	/* Don't append anything in terse (for chararacter dump) */

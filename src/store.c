@@ -521,7 +521,7 @@ static void purchase_analyze(int price, int value, int guess)
  *
  * Note that a shop-keeper must refuse to buy "worthless" objects
  */
-static bool store_will_buy(struct store *store, const struct object *obj)
+bool store_will_buy(struct store *store, const struct object *obj)
 {
 	struct object_buy *buy;
 
